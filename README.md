@@ -1,4 +1,4 @@
-# Tiny RAIL
+# Rail Darshan
 
 A tiny 3D India with every timetabled train moving on it. Search for a train, follow it, or ride along behind the engine. A sibling of [Tiny DEL](https://github.com/rimarusama/tiny-del).
 
