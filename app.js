@@ -228,8 +228,8 @@ function inside(ring, x, z) { // point in polygon, ring [[x,z]...]
 
 /* ---------- what's where: track lookup, land mask ---------- */
 const TRK = new Map(), TCELL = 500;
-function addTrack(ax, az, bx, bz) { // file the segment under every 500 m cell it passes through
-  const seg = [ax, az, bx, bz], n = Math.ceil(Math.hypot(bx - ax, bz - az) / 250);
+function addTrack(ax, az, bx, bz, link = 0) { // file the segment under every 500 m cell it passes through
+  const seg = [ax, az, bx, bz, link], n = Math.ceil(Math.hypot(bx - ax, bz - az) / 250);
   for (let i = 0; i <= n; i++) {
     const k = Math.floor((ax + (bx - ax) * i / n) / TCELL) * 1e5 + Math.floor((az + (bz - az) * i / n) / TCELL);
     let a = TRK.get(k); if (!a) TRK.set(k, a = []);
@@ -246,6 +246,15 @@ function nearTrack(x, z, r) {
     }
   }
   return false;
+}
+function trackDir(x, z) { // heading of the nearest mapped track within 80 m, or null
+  const cx = Math.floor(x / TCELL), cz = Math.floor(z / TCELL);
+  let best = null, bd = 80;
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const [ax, az, bx, bz, link] of TRK.get((cx + i) * 1e5 + cz + j) || []) {
+    const dx = bx - ax, dz = bz - az, L = dx * dx + dz * dz, t = L ? clamp(((x - ax) * dx + (z - az) * dz) / L, 0, 1) : 0, d = Math.hypot(x - ax - t * dx, z - az - t * dz) + link * 60;
+    if (L > 1 && d < bd) { bd = d; best = Math.atan2(dx, dz); }
+  }
+  return best;
 }
 let LAND = null;
 function landMask(polys, holes, b) { // India drawn into a 1.5 km grid, lakes cut out
@@ -337,7 +346,7 @@ function buildMap(M) {
     let id = 0; const pts = c.map(d => { id += d; return [PTS[2 * id], PTS[2 * id + 1]]; });
     rail.line(pts); for (let k = 1; k < pts.length; k++) addTrack(...pts[k - 1], ...pts[k]);
   }
-  for (const [a, b] of M.links) { link.line([[PTS[2 * a], PTS[2 * a + 1]], [PTS[2 * b], PTS[2 * b + 1]]]); addTrack(PTS[2 * a], PTS[2 * a + 1], PTS[2 * b], PTS[2 * b + 1]); }
+  for (const [a, b] of M.links) { link.line([[PTS[2 * a], PTS[2 * a + 1]], [PTS[2 * b], PTS[2 * b + 1]]]); addTrack(PTS[2 * a], PTS[2 * a + 1], PTS[2 * b], PTS[2 * b + 1], 1); }
   landMask(india, M.lakes.map(p => p.map(dec)), [ix[0] - 30e3, ix[1] - 30e3, ix[2] + 30e3, ix[3] + 30e3]);
   railMats.link = link.mesh(COL.link, -22, 3.5, 1.3, { opacity: 0.8 });
   const g = rail.geometry();
@@ -404,7 +413,13 @@ function buildTowns(towns, urban) {
 
 let platforms = null, stnDots = null;
 function buildStations() { // platform with a yellow edge, a canopy on pillars, and a cream station building with a red roof
-  const list = ST.filter(s => s.n > 0), cube = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  for (const st of ST) st.hd = trackDir(st.x, st.z) ?? st.hd;
+  const taken = new Map(), cell = (x, z) => Math.floor(x / 1000) * 1e5 + Math.floor(z / 1000);
+  const list = ST.filter(s => s.n > 0).sort((a, b) => b.n - a.n).filter(st => { // stations on top of each other share one building
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const o of taken.get(cell(st.x, st.z) + i * 1e5 + j) || []) if (Math.hypot(o.x - st.x, o.z - st.z) < 400) return false;
+    const k = cell(st.x, st.z); (taken.get(k) || taken.set(k, []).get(k)).push(st); return true;
+  });
+  const cube = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
   const mk = (color, n) => { const m = new THREE.InstancedMesh(cube, new THREE.MeshLambertMaterial({ color }), n); m.castShadow = m.receiveShadow = true; scene.add(m); return m; };
   const busy = list.filter(st => st.n > 30).length;
   const plat = mk('#d9d2c3', list.length), edge = mk('#e3c13a', list.length), roof = mk('#8f969d', busy), pil = mk('#6e737a', busy * 36), hall = mk('#ead9b6', list.length), top = mk('#a5432f', list.length);
@@ -430,8 +445,8 @@ function buildStations() { // platform with a yellow edge, a canopy on pillars, 
   platforms = [plat, edge, roof, pil, hall, top];
 
   // a small square for every station, so you can find them from further out
-  const g = new THREE.BufferGeometry(), pos = new Float32Array(list.length * 3);
-  list.forEach((st, k) => { pos[3 * k] = st.x; pos[3 * k + 1] = 200; pos[3 * k + 2] = st.z; });
+  const all = ST.filter(s => s.n > 0), g = new THREE.BufferGeometry(), pos = new Float32Array(all.length * 3);
+  all.forEach((st, k) => { pos[3 * k] = st.x; pos[3 * k + 1] = 200; pos[3 * k + 2] = st.z; });
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   stnDots = new THREE.Points(g, new THREE.PointsMaterial({ color: '#b5523b', size: 3.5 * pixelRatio, sizeAttenuation: false, transparent: true, depthWrite: false, fog: false }));
   stnDots.renderOrder = 5; stnDots.frustumCulled = false; scene.add(stnDots);
@@ -688,12 +703,23 @@ const boost = d => clamp(d / 1200, 1, 25); // how much bigger than life trains a
 const M4 = new THREE.Matrix4(), QT = new THREE.Quaternion(), V = new THREE.Vector3(), SC = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 function place(f, s, len, inst, body, trim, bW, bL) {
   if (f.n >= f.cap) return;
-  at(inst.tr, s + len * 0.35, tA); at(inst.tr, s - len * 0.35, tB);
+  ptAt(inst, s + len * 0.35, tA); ptAt(inst, s - len * 0.35, tB);
   const dx = tA[0] - tB[0], dz = tA[1] - tB[1], yaw = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dx, dz) : inst.yaw;
   QT.setFromAxisAngle(UP, yaw); M4.compose(V.set((tA[0] + tB[0]) / 2, 0.3, (tA[1] + tB[1]) / 2), QT, SC.set(bW, bW, bL));
   for (const p of f.parts) p.setMatrixAt(f.n, M4);
   f.parts[0].setColorAt(f.n, body); f.parts[1].setColorAt(f.n, trim);
   f.n++;
+}
+let line = null; // set while placing a train that waits at its first or last station: it stands straight along the platform
+const ptAt = (inst, s, out) => { if (!line) return at(inst.tr, s, out); out[0] = line.x + line.ux * (s - inst.s); out[1] = line.z + line.uz * (s - inst.s); return out; };
+function lineUp(inst, bW) {
+  const tr = inst.tr, end = inst.halt === 2, st = ST[tr.S[inst.i]], total = tr.cum[tr.cum.length - 1];
+  if (!(inst.halt && (inst.i === 0 || end))) return null;
+  let ux = Math.sin(st.hd ?? inst.yaw), uz = Math.cos(st.hd ?? inst.yaw);
+  at(tr, end ? total : Math.min(80, total), tA); at(tr, end ? Math.max(total - 80, 0) : 0, tB); // the way it will leave, or the way it came in
+  if (ux * (tA[0] - tB[0]) + uz * (tA[1] - tB[1]) < 0) { ux = -ux; uz = -uz; }
+  const slot = (parseInt(tr.num, 10) % 6 + 1) * 5.5 * bW, nx = Math.cos(st.hd ?? 0), nz = -Math.sin(st.hd ?? 0); // tracks on the far side from the platform
+  return { x: st.x - nx * slot, z: st.z - nz * slot, ux, uz };
 }
 let nearList = [];
 function drawTrains(camDist) {
@@ -725,9 +751,11 @@ function drawTrains(camDist) {
       const coaches = bW < 4 ? K[6] : Math.max(3, Math.round(K[6] * 4 / bW));
       const leadLen = LN[lead] * bL, pitch = (LN[0] + 1) * bL;
       let s = inst.s - leadLen / 2;
+      line = lineUp(inst, bW);
       place(F[lead], s, leadLen, inst, lb, lt, bW, bL);
       s -= leadLen / 2 + pitch / 2 + 0.5 * bL;
       for (let c = 0; c < coaches; c++, s -= pitch) place(F[0], s, LN[0] * bL, inst, body, trim, bW, bL);
+      line = null;
     }
   }
   for (const f of fleet.concat(fineFleet)) for (const p of f.parts) {
