@@ -113,7 +113,23 @@ class Flat { // flat ground layer of polygons in one mesh
       if (keepTris) this.tris.push([all[t[0]], all[t[1]], all[t[2]]]);
     }
   }
-  mesh(color, order, y = 0) {
+  strip(pts, w, off = 0) { // a flat band w wide along a line, shifted off metres sideways
+    pts = pts.filter((p, k, a) => !k || Math.hypot(p[0] - a[k - 1][0], p[1] - a[k - 1][1]) > 0.05);
+    const n = pts.length; if (n < 2) return;
+    const h = w / 2, b = this.p.length / 2;
+    for (let k = 0; k < n; k++) {
+      const [x, z] = pts[k], p0 = pts[Math.max(k - 1, 0)], p1 = pts[Math.min(k + 1, n - 1)];
+      let ax = k ? x - p0[0] : p1[0] - x, az = k ? z - p0[1] : p1[1] - z, bx = k < n - 1 ? p1[0] - x : ax, bz = k < n - 1 ? p1[1] - z : az;
+      let l = Math.hypot(ax, az) || 1; ax /= l; az /= l; l = Math.hypot(bx, bz) || 1; bx /= l; bz /= l;
+      let nx = -(az + bz), nz = ax + bx; l = Math.hypot(nx, nz);
+      if (l < 1e-6) { nx = -az; nz = ax; l = 1; }
+      nx /= l; nz /= l;
+      const m = 1 / Math.max(nx * -az + nz * ax, 0.5);
+      this.p.push(x + nx * (off + h) * m, z + nz * (off + h) * m, x + nx * (off - h) * m, z + nz * (off - h) * m);
+      if (k) { const a = b + 2 * (k - 1); this.i.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    }
+  }
+  mesh(color, order, y = 0, parent = scene) {
     const n = this.p.length / 2; if (!n) return null;
     const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3);
     for (let k = 0; k < n; k++) { pos[3 * k] = this.p[2 * k]; pos[3 * k + 1] = y; pos[3 * k + 2] = this.p[2 * k + 1]; nor[3 * k + 1] = 1; }
@@ -127,9 +143,10 @@ class Flat { // flat ground layer of polygons in one mesh
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setIndex(I);
-    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, depthWrite: false }));
-    m.renderOrder = order; m.receiveShadow = true; m.matrixAutoUpdate = false; m.frustumCulled = false;
-    scene.add(m);
+    const m = new THREE.Mesh(g, parent === scene ? new THREE.MeshLambertMaterial({ color, depthWrite: false }) : flatMat(color));
+    m.renderOrder = order; m.receiveShadow = true; m.matrixAutoUpdate = false;
+    if (parent === scene) m.frustumCulled = false; else g.computeBoundingSphere();
+    parent.add(m);
     return m;
   }
 }
@@ -301,6 +318,252 @@ function plantTrees(tx, tz) {
   crowns.instanceMatrix.needsUpdate = trunks.instanceMatrix.needsUpdate = true;
   if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
 }
+
+/* ---------- close-up map from OpenStreetMap (OpenFreeMap vector tiles) ---------- */
+// the same Lambert conic as tools/build_data.py, so tiles line up with everything else
+const LCC = (() => {
+  const R = 6371000, p1 = 12.5 * D2R, p2 = 35.2 * D2R, p0 = 22 * D2R;
+  const n = Math.log(Math.cos(p1) / Math.cos(p2)) / Math.log(Math.tan(Math.PI / 4 + p2 / 2) / Math.tan(Math.PI / 4 + p1 / 2));
+  const RF = R * Math.cos(p1) * Math.tan(Math.PI / 4 + p1 / 2) ** n / n;
+  return { n, RF, r0: RF / Math.tan(Math.PI / 4 + p0 / 2) ** n, l0: 80 };
+})();
+const toXZ = (lon, lat) => { const r = LCC.RF / Math.tan(Math.PI / 4 + lat * D2R / 2) ** LCC.n, t = LCC.n * (lon - LCC.l0) * D2R; return [r * Math.sin(t), r * Math.cos(t) - LCC.r0]; };
+const toLonLat = (x, z) => { const r = Math.hypot(x, LCC.r0 + z), t = Math.atan2(x, LCC.r0 + z); return [LCC.l0 + t / LCC.n / D2R, (2 * Math.atan((LCC.RF / r) ** (1 / LCC.n)) - Math.PI / 2) / D2R]; };
+console.assert((([lo, la]) => Math.abs(lo - 77.2196) < 1e-7 && Math.abs(la - 28.643) < 1e-7)(toLonLat(...toXZ(77.2196, 28.643))), 'projection round trip');
+
+function readTile(buf) { // a minimal Mapbox Vector Tile decoder: { layerName: [{ type, props, rings }] }
+  const b = new Uint8Array(buf), td = new TextDecoder(), out = {};
+  let p = 0;
+  const varint = () => { let v = 0, s = 0, c; do { c = b[p++]; v += (c & 0x7f) * 2 ** s; s += 7; } while (c & 0x80); return v; };
+  const skip = t => { if (t === 0) varint(); else if (t === 1) p += 8; else if (t === 2) p += varint(); else if (t === 5) p += 4; };
+  const str = () => { const l = varint(), v = td.decode(b.subarray(p, p + l)); p += l; return v; };
+  while (p < b.length) {
+    const k = varint(); if (k !== 0x1a) { skip(k & 7); continue; } // field 3: layer
+    const end = varint() + p, keys = [], vals = [], feats = [];
+    let name = '';
+    while (p < end) {
+      const h = varint(), f = h >> 3, t = h & 7;
+      if (f === 1 && t === 2) name = str();
+      else if (f === 2 && t === 2) {
+        const fe = varint() + p, ft = { type: 0, tags: [], geom: [] };
+        while (p < fe) {
+          const h2 = varint(), f2 = h2 >> 3, t2 = h2 & 7;
+          if ((f2 === 2 || f2 === 4) && t2 === 2) { const pe = varint() + p, a = f2 === 2 ? ft.tags : ft.geom; while (p < pe) a.push(varint()); }
+          else if (f2 === 3 && t2 === 0) ft.type = varint(); else skip(t2);
+        }
+        feats.push(ft);
+      } else if (f === 3 && t === 2) keys.push(str());
+      else if (f === 4 && t === 2) {
+        const ve = varint() + p; let v = null;
+        while (p < ve) {
+          const h3 = varint(), f3 = h3 >> 3, t3 = h3 & 7, dv = new DataView(b.buffer, b.byteOffset + p);
+          if (f3 === 1) v = str();
+          else if (f3 === 2) { v = dv.getFloat32(0, true); p += 4; } else if (f3 === 3) { v = dv.getFloat64(0, true); p += 8; }
+          else if (f3 === 4 || f3 === 5) v = varint(); else if (f3 === 6) { const z = varint(); v = z % 2 ? -(z + 1) / 2 : z / 2; }
+          else if (f3 === 7) v = !!varint(); else skip(t3);
+        }
+        vals.push(v);
+      } else skip(t);
+    }
+    out[name] = feats.map(ft => { const props = {}; for (let i = 0; i < ft.tags.length; i += 2) props[keys[ft.tags[i]]] = vals[ft.tags[i + 1]]; return { type: ft.type, props, rings: mvtGeom(ft.geom) }; });
+  }
+  return out;
+}
+function mvtGeom(g) { // command stream -> rings (polygons) or lines, in tile units
+  const rings = []; let x = 0, y = 0, cur = null;
+  for (let i = 0; i < g.length;) {
+    const c = g[i++], id = c & 7, n = c >> 3;
+    if (id === 7) continue; // ClosePath: rings are closed implicitly
+    for (let k = 0; k < n; k++) {
+      const dx = g[i++], dy = g[i++]; x += (dx >>> 1) ^ -(dx & 1); y += (dy >>> 1) ^ -(dy & 1);
+      if (id === 1) rings.push(cur = [[x, y]]); else cur.push([x, y]);
+    }
+  }
+  return rings;
+}
+const ringArea = r => { let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += r[j][0] * r[i][1] - r[i][0] * r[j][1]; return a / 2; };
+function polygons(rings) { // MVT polygon rings -> [[outer, ...holes], ...]; outer rings have positive area
+  const out = [];
+  for (const r of rings) { if (r.length < 3) continue; const a = ringArea(r); if (a > 0) out.push([r]); else if (out.length && a < 0) out[out.length - 1].push(r); }
+  return out;
+}
+
+const DETAIL = 9000, TILE_Z = 14;
+const LANDCOVER = { wood: '#86a565', forest: '#86a565', grass: '#adc386', farmland: '#cfcd94', wetland: '#a5bea0', sand: '#e6d6a5', rock: '#bdb6a8', ice: '#eef2f4' };
+const LANDUSE = { residential: '#e3dbc8', suburb: '#e3dbc8', neighbourhood: '#e3dbc8', village: '#e2d9c4', commercial: '#e6d5cb', retail: '#e8d2c7', industrial: '#dbd5cf', railway: '#d4cdc2',
+  cemetery: '#b9c9a5', hospital: '#ead6d1', school: '#e8ddc0', university: '#e8ddc0', college: '#e8ddc0', kindergarten: '#e8ddc0', military: '#d7d2c2', stadium: '#bfd49c',
+  pitch: '#b2cd86', playground: '#c0d698', track: '#d9c4a8', quarry: '#d1c8b7', garages: '#dbd5ca', bus_station: '#ddd6cc', zoo: '#b8cf92', theme_park: '#d9cfb0' };
+const ROADS = { motorway: [15, '#8c8e92'], trunk: [13, '#8f9195'], primary: [11, '#94969a'], secondary: [9, '#9b9c9e'], tertiary: [7.5, '#a3a39f'], minor: [5.5, '#aaa8a1'],
+  service: [3.5, '#b0ada5'], track: [2.6, '#bfae8f'], path: [1.4, '#c9bea7'], busway: [7, '#a3a39f'], raceway: [9, '#9b9c9e'] };
+const WATERWAY = { river: 22, canal: 12, stream: 3.5, drain: 2.5, ditch: 1.5 };
+const flatMats = new Map(), flatMat = c => flatMats.get(c) || flatMats.set(c, new THREE.MeshLambertMaterial({ color: c, depthWrite: false })).get(c);
+const bldMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+glows.push([bldMat, '#ffd59a', 0.09]); // windows after dark
+const lampTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, 'rgba(255,240,205,1)'); r.addColorStop(0.18, 'rgba(255,214,150,.75)'); r.addColorStop(1, 'rgba(255,190,110,0)'); g.fillStyle = r; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+const lampMat = new THREE.PointsMaterial({ map: lampTex, size: 46, sizeAttenuation: true, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+nightMats.push(lampMat);
+const crownGeo = new THREE.IcosahedronGeometry(1, 0), trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 1, 5).translate(0, 0.5, 0);
+const crownMat = new THREE.MeshLambertMaterial({ flatShading: true }), trunkMat = new THREE.MeshLambertMaterial({ color: '#7a6450' });
+
+const tiles = new Map(); // "x/y" -> { x, y, group, rails, names, state: 0 new, 1 loading, 2 ready, 3 failed }
+let tileURL = Q.get('tiles'), tileErrs = 0, loadingTiles = 0, detailOn = false, lastTileCheck = 0;
+async function tileTemplate() {
+  if (!tileURL) tileURL = (await (await fetch('https://tiles.openfreemap.org/planet')).json()).tiles[0];
+  return tileURL;
+}
+function updateTiles(T, camDist) {
+  const on = camDist < DETAIL && tileErrs < 8; // stop asking after repeated failures (offline, or a host that blocks it)
+  if (on && T - lastTileCheck > 400) { lastTileCheck = T; requestTiles(camDist); }
+  let any = false;
+  for (const t of tiles.values()) { const v = on && t.want && t.state === 2; if (t.group) t.group.visible = v; any ||= v; }
+  detailOn = any;
+}
+function requestTiles(camDist) {
+  const [lon, lat] = toLonLat(controls.target.x, controls.target.z), n = 2 ** TILE_Z;
+  const fx = (lon + 180) / 360 * n, fy = (1 - Math.log(Math.tan(lat * D2R) + 1 / Math.cos(lat * D2R)) / Math.PI) / 2 * n;
+  const size = 40075016 * Math.cos(lat * D2R) / n, r = Math.min(2, Math.ceil((camDist * 1.3 + 800) / size)), now = performance.now(), todo = [];
+  for (const t of tiles.values()) t.want = false;
+  for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+    const x = Math.floor(fx) + dx, y = Math.floor(fy) + dy, k = x + '/' + y;
+    let t = tiles.get(k); if (!t) tiles.set(k, t = { x, y, k, group: null, rails: [], names: [], state: 0 });
+    t.want = true; t.used = now;
+    if (!t.state) todo.push([Math.hypot(x + 0.5 - fx, y + 0.5 - fy), t]);
+  }
+  todo.sort((a, b) => a[0] - b[0]);
+  for (const [, t] of todo) { if (loadingTiles >= 3) break; loadTile(t); }
+  if (tiles.size > 60) for (const t of [...tiles.values()].filter(t => !t.want && t.state !== 1).sort((a, b) => a.used - b.used).slice(0, tiles.size - 60)) dropTile(t);
+}
+async function loadTile(t) {
+  t.state = 1; loadingTiles++;
+  try {
+    const r = await fetch((await tileTemplate()).replace('{z}', TILE_Z).replace('{x}', t.x).replace('{y}', t.y));
+    if (!r.ok) { t.state = 3; if (r.status >= 500) tileErrs++; return; } // a missing tile is just empty map
+    let buf = await r.arrayBuffer();
+    const u = new Uint8Array(buf);
+    if (u[0] === 0x1f && u[1] === 0x8b) buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    if (!tiles.has(t.k)) return; // dropped while loading
+    buildTile(t, readTile(buf)); t.state = 2; rebuildRailGrid();
+  } catch (e) { console.warn('map tile', t.k, e); t.state = 3; tileErrs++; }
+  finally { loadingTiles--; }
+}
+function dropTile(t) {
+  if (t.group) { scene.remove(t.group); t.group.traverse(o => o.geometry?.dispose()); }
+  for (const nm of t.names) nm.el?.remove();
+  tiles.delete(t.k); rebuildRailGrid();
+}
+
+function addBuilding(B, pts, h, wall) { // walls and a flat roof into one buffer
+  if (ringArea(pts) < 0) pts = pts.slice().reverse();
+  const cw = tmpC.set(wall), wr = cw.r, wg = cw.g, wb = cw.b, rr = Math.min(1, wr * 1.06), rg = Math.min(1, wg * 1.06), rb = Math.min(1, wb * 1.06);
+  for (let k = 0; k < pts.length; k++) {
+    const [ax, az] = pts[k], [bx, bz] = pts[(k + 1) % pts.length], l = Math.hypot(bx - ax, bz - az) || 1, nx = (bz - az) / l, nz = -(bx - ax) / l, b = B.p.length / 3;
+    B.p.push(ax, 0, az, bx, 0, bz, bx, h, bz, ax, h, az);
+    for (let j = 0; j < 4; j++) { B.n.push(nx, 0, nz); B.c.push(wr, wg, wb); }
+    B.i.push(b, b + 2, b + 1, b, b + 3, b + 2);
+  }
+  const b = B.p.length / 3;
+  for (const [x, z] of pts) { B.p.push(x, h, z); B.n.push(0, 1, 0); B.c.push(rr, rg, rb); }
+  for (const t of THREE.ShapeUtils.triangulateShape(pts.map(p => V2(p[0], p[1])), [])) {
+    let [i, j, k] = t; const a = pts[i], q = pts[j], c = pts[k];
+    if ((q[1] - a[1]) * (c[0] - a[0]) - (q[0] - a[0]) * (c[1] - a[1]) < 0) [j, k] = [k, j];
+    B.i.push(b + i, b + j, b + k);
+  }
+}
+function buildTile(t, L) {
+  const n = 2 ** TILE_Z, xz = ([px, py]) => toXZ((t.x + px / 4096) / n * 360 - 180, Math.atan(Math.sinh(Math.PI * (1 - 2 * (t.y + py / 4096) / n))) / D2R);
+  const G = t.group = new THREE.Group(); G.visible = false; scene.add(G);
+  const polys = (layer, pick) => { const by = new Map(); for (const f of L[layer] || []) { const c = pick(f.props); if (!c || f.type !== 3) continue; let fl = by.get(c); if (!fl) by.set(c, fl = new Flat()); for (const pg of polygons(f.rings)) fl.poly(pg.map(r => r.map(xz)), true); } return by; };
+  const trees = [];
+  const plant = (fl, per) => { for (const [a, b, c] of fl.tris) { const area = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2; for (let m = area / per; m > 0 && trees.length < 3000; m--) if (rnd() < m) { let u = rnd(), v = rnd(); if (u + v > 1) { u = 1 - u; v = 1 - v; } trees.push([a.x + u * (b.x - a.x) + v * (c.x - a.x), a.y + u * (b.y - a.y) + v * (c.y - a.y)]); } } };
+  for (const [c, fl] of polys('landcover', p => LANDCOVER[p.class] || LANDCOVER[p.subclass])) { fl.mesh(c, -26.95, 0, G); plant(fl, c === LANDCOVER.wood ? 220 : c === LANDCOVER.farmland ? 9000 : 1400); }
+  for (const [c, fl] of polys('landuse', p => LANDUSE[p.class])) fl.mesh(c, -26.9, 0, G);
+  for (const [, fl] of polys('park', () => '#b5c98e')) { fl.mesh('#b5c98e', -26.85, 0, G); plant(fl, 500); }
+  for (const [, fl] of polys('aeroway', p => p.class)) fl.mesh('#9fa1a3', -26.82, 0, G);
+  for (const [, fl] of polys('water', () => COL.water)) fl.mesh(COL.water, -26.8, 0, G);
+
+  const ww = new Flat(), roads = new Map(), rail = new Flat(), steel = new Flat(), lamps = [];
+  for (const f of L.waterway || []) if (f.type === 2 && f.props.brunnel !== 'tunnel') for (const r of f.rings) ww.strip(r.map(xz), WATERWAY[f.props.class] || 3);
+  ww.mesh(COL.water, -24.9, 0, G);
+  for (const f of L.transportation || []) {
+    if (f.type !== 2 || f.props.brunnel === 'tunnel') continue;
+    const cls = f.props.class;
+    if (cls === 'rail' || cls === 'transit') {
+      if (f.props.service || /subway|tram|monorail|funicular/.test(f.props.subclass || '')) continue; // sidings and city rail stay out of the main line
+      for (const r of f.rings) { const pts = r.map(xz); rail.strip(pts, 5); steel.strip(pts, 0.18, -0.75); steel.strip(pts, 0.18, 0.75); for (let k = 1; k < pts.length; k++) t.rails.push([...pts[k - 1], ...pts[k]]); }
+      continue;
+    }
+    const R = ROADS[cls]; if (!R) continue;
+    let fl = roads.get(cls); if (!fl) roads.set(cls, fl = new Flat());
+    for (const r of f.rings) {
+      const pts = r.map(xz); fl.strip(pts, R[0]);
+      const gap = { motorway: 40, trunk: 40, primary: 40, secondary: 45, tertiary: 55, minor: 70 }[cls];
+      if (gap && lamps.length < 9000) for (let k = 1; k < pts.length; k++) { // street lamps on both sides
+        const [ax, az] = pts[k - 1], [bx, bz] = pts[k], l = Math.hypot(bx - ax, bz - az), nx = (bz - az) / l, nz = -(bx - ax) / l, o = R[0] / 2 + 1.2;
+        for (let d = gap / 2; d < l; d += gap) { const x = ax + (bx - ax) * d / l, z = az + (bz - az) * d / l, s = (Math.floor(d / gap) % 2) * 2 - 1; lamps.push(x + nx * o * s, 8, z + nz * o * s); }
+      }
+    }
+  }
+  for (const [cls, fl] of roads) fl.mesh(ROADS[cls][1], cls === 'motorway' || cls === 'trunk' ? -24.4 : cls === 'primary' || cls === 'secondary' ? -24.5 : -24.6, 0, G);
+  rail.mesh(COL.rail, -21.6, 0, G); steel.mesh(COL.steel, -21.55, 0.02, G);
+  if (lamps.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(lamps, 3)); g.computeBoundingSphere(); const p = new THREE.Points(g, lampMat); p.renderOrder = 8; G.add(p); }
+
+  const B = { p: [], n: [], c: [], i: [] };
+  for (const f of L.building || []) {
+    if (f.type !== 3 || f.props.hide_3d) continue;
+    for (const pg of polygons(f.rings)) {
+      const pts = pg[0].map(xz); if (pts.length < 3) continue;
+      const hs = Math.abs(Math.round(pts[0][0] * 3 + pts[0][1] * 7)), rh = f.props.render_height;
+      const h = rh > 5 ? Math.min(rh, 300) : 3.5 + (hs % 4) * 3; // most Indian buildings have no height on the map: give them one to four floors
+      addBuilding(B, pts, h, CITY[hs % CITY.length]);
+    }
+  }
+  if (B.i.length) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(B.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(B.n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(B.c, 3));
+    g.setIndex(B.i); g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, bldMat); m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false; G.add(m);
+  }
+  if (trees.length) {
+    const cr = new THREE.InstancedMesh(crownGeo, crownMat, trees.length), tk = new THREE.InstancedMesh(trunkGeo, trunkMat, trees.length);
+    const M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), sc = new THREE.Vector3(), greens = ['#6f9a4c', '#7fa755', '#5f8a43', '#8aae5c', '#739b52'].map(C);
+    trees.forEach(([x, z], k) => {
+      const s = 2.4 + rnd() * 3, h = 2 + rnd() * 2.5; q.setFromAxisAngle(up, rnd() * 6);
+      M.compose(v.set(x, h + s * 0.8, z), q, sc.set(s, s * 1.05, s)); cr.setMatrixAt(k, M); cr.setColorAt(k, greens[k % 5]);
+      M.compose(v.set(x, 0, z), q, sc.set(1, h + s * 0.3, 1)); tk.setMatrixAt(k, M);
+    });
+    cr.castShadow = true; cr.computeBoundingSphere(); tk.computeBoundingSphere(); G.add(cr, tk);
+  }
+  for (const f of L.place || []) if (f.props.name && /suburb|quarter|neighbourhood|village|hamlet|town|city/.test(f.props.class) && f.rings[0]) {
+    const [x, z] = xz(f.rings[0][0]); t.names.push({ x, z, name: f.props['name:en'] || f.props.name_en || f.props.name, el: null });
+  }
+}
+
+// trains near the camera ride on the mapped track: a grid of the tiles' rail segments to snap to
+const RCELL = 150; let railGrid = new Map(), railVer = 0;
+function rebuildRailGrid() {
+  railGrid = new Map(); railVer++;
+  for (const t of tiles.values()) if (t.state === 2) for (const s of t.rails) {
+    const n = Math.ceil(Math.hypot(s[2] - s[0], s[3] - s[1]) / 75);
+    for (let i = 0; i <= n; i++) { const k = Math.floor((s[0] + (s[2] - s[0]) * i / n) / RCELL) * 1e6 + Math.floor((s[1] + (s[3] - s[1]) * i / n) / RCELL); let a = railGrid.get(k); if (!a) railGrid.set(k, a = []); if (a[a.length - 1] !== s) a.push(s); }
+  }
+}
+function snapRail(x, z, r, out) { // nearest point on mapped track within r metres -> out [x, z, dirx, dirz]
+  const m = Math.ceil(r / RCELL), cx = Math.floor(x / RCELL), cz = Math.floor(z / RCELL);
+  let bd = r, hit = false;
+  for (let i = -m; i <= m; i++) for (let j = -m; j <= m; j++) for (const [ax, az, bx, bz] of railGrid.get((cx + i) * 1e6 + cz + j) || []) {
+    const dx = bx - ax, dz = bz - az, L = dx * dx + dz * dz; if (L < 0.01) continue;
+    const u = clamp(((x - ax) * dx + (z - az) * dz) / L, 0, 1), px = ax + u * dx, pz = az + u * dz, d = Math.hypot(x - px, z - pz);
+    if (d < bd) { bd = d; hit = true; const l = Math.sqrt(L); out[0] = px; out[1] = pz; out[2] = dx / l; out[3] = dz / l; }
+  }
+  return hit;
+}
+const SN = [0, 0, 0, 0], SN2 = [0, 0, 0, 0];
+const stXZ = st => { // a station's spot on the mapped track when the close-up map is on
+  if (!detailOn) return [st.x, st.z];
+  if (st.snapV !== railVer) { st.snapV = railVer; st.sp = snapRail(st.x, st.z, 800, SN2) ? [SN2[0], SN2[1]] : [st.x, st.z]; }
+  return st.sp;
+};
 
 /* ---------- the map ---------- */
 const COL = { sea: '#9cc6d2', slab: '#8c7b63', other: '#ddd6c2', india: '#cdd0a2', sand: '#e6d4a2', deccan: '#d3c998', tibet: '#d2c8b0', mangrove: '#a3b886',
@@ -583,7 +846,7 @@ function refreshRunning() {
       if (m < tr.dep[0] - 10 || m > tr.last + 4) continue;   // ten minutes at the platform before leaving, four after arriving
       if (!(tr.mask >> ((clock.dow - d % 7 + 7) % 7) & 1) || dates[d] < tr.d0 || dates[d] > tr.d1) continue;
       seen.add(key);
-      if (!old) { prep(tr); running.set(key, { key, tr, d, date: dates[d], delay: 0, live: null, liveAt: 0, i: 0, halt: 1, s: 0, v: 0, x: 0, z: 0, yaw: 0, tag: null, tagText: '' }); }
+      if (!old) { prep(tr); running.set(key, { key, tr, d, date: dates[d], delay: 0, live: null, liveAt: 0, i: 0, halt: 1, s: 0, v: 0, x: 0, z: 0, yaw: 0, ox: 0, oz: 0, tag: null, tagText: '' }); }
     }
   }
   for (const [k, inst] of running) if (!seen.has(k)) { inst.tag?.remove(); running.delete(k); if (selected === k) closeSheet(); }
@@ -593,11 +856,17 @@ function refreshRunning() {
 const P2 = [0, 0], P3 = [0, 0];
 function moveTrains() {
   clock = istNow();
+  const tx = controls.target.x, tz = controls.target.z;
   for (const inst of running.values()) {
     evaluate(inst, clock.m + inst.d * 1440 - inst.delay);
     at(inst.tr, inst.s, P2); inst.x = P2[0]; inst.z = P2[1];
     at(inst.tr, inst.s - 40, P3);
     if (Math.hypot(P2[0] - P3[0], P2[1] - P3[1]) > 1) inst.yaw = Math.atan2(P2[0] - P3[0], P2[1] - P3[1]);
+    // close in, move onto the real mapped track; keep last frame's offset so it stays on the same line of a double track
+    if (detailOn && Math.abs(inst.x - tx) < 8000 && Math.abs(inst.z - tz) < 8000 && (snapRail(inst.x + inst.ox, inst.z + inst.oz, 150, SN) || snapRail(inst.x, inst.z, 500, SN))) {
+      inst.ox = SN[0] - inst.x; inst.oz = SN[1] - inst.z; inst.x = SN[0]; inst.z = SN[1];
+      const sg = SN[2] * Math.sin(inst.yaw) + SN[3] * Math.cos(inst.yaw) < 0 ? -1 : 1; inst.yaw = Math.atan2(SN[2] * sg, SN[3] * sg);
+    } else inst.ox = inst.oz = 0;
   }
 }
 
@@ -711,15 +980,22 @@ function place(f, s, len, inst, body, trim, bW, bL) {
   f.n++;
 }
 let line = null; // set while placing a train that waits at its first or last station: it stands straight along the platform
-const ptAt = (inst, s, out) => { if (!line) return at(inst.tr, s, out); out[0] = line.x + line.ux * (s - inst.s); out[1] = line.z + line.uz * (s - inst.s); return out; };
+const ptAt = (inst, s, out) => {
+  if (line) { out[0] = line.x + line.ux * (s - inst.s); out[1] = line.z + line.uz * (s - inst.s); return out; }
+  at(inst.tr, s, out);
+  if (inst.ox || inst.oz) { const x = out[0] + inst.ox, z = out[1] + inst.oz; if (snapRail(x, z, 60, SN2)) { out[0] = SN2[0]; out[1] = SN2[1]; } else { out[0] = x; out[1] = z; } }
+  return out;
+};
 function lineUp(inst, bW) {
   const tr = inst.tr, end = inst.halt === 2, st = ST[tr.S[inst.i]], total = tr.cum[tr.cum.length - 1];
   if (!(inst.halt && (inst.i === 0 || end))) return null;
-  let ux = Math.sin(st.hd ?? inst.yaw), uz = Math.cos(st.hd ?? inst.yaw);
+  let hd = st.hd ?? inst.yaw, sx = st.x, sz = st.z;
+  if ((inst.ox || inst.oz) && snapRail(st.x + inst.ox, st.z + inst.oz, 300, SN2)) { sx = SN2[0]; sz = SN2[1]; hd = Math.atan2(SN2[2], SN2[3]); } // the real platform track
+  let ux = Math.sin(hd), uz = Math.cos(hd);
   at(tr, end ? total : Math.min(80, total), tA); at(tr, end ? Math.max(total - 80, 0) : 0, tB); // the way it will leave, or the way it came in
   if (ux * (tA[0] - tB[0]) + uz * (tA[1] - tB[1]) < 0) { ux = -ux; uz = -uz; }
-  const slot = (parseInt(tr.num, 10) % 6 + 1) * 5.5 * bW, nx = Math.cos(st.hd ?? 0), nz = -Math.sin(st.hd ?? 0); // tracks on the far side from the platform
-  return { x: st.x - nx * slot, z: st.z - nz * slot, ux, uz };
+  const slot = (parseInt(tr.num, 10) % 6 + 1) * 5.5 * bW, nx = Math.cos(hd), nz = -Math.sin(hd); // tracks on the far side from the platform
+  return { x: sx - nx * slot, z: sz - nz * slot, ux, uz };
 }
 let nearList = [];
 function drawTrains(camDist) {
@@ -790,7 +1066,7 @@ function updateLabels(camDist) {
     }
     return el;
   };
-  if (board) { const s = project(board.x, 0, board.z); if (s) { free(s, (board.name.length + board.code.length) * 7 + 24, 18); const el = stnLabel(board); el.classList.add('big'); show(el, s); want.add(board); } }
+  if (board) { const [bx, bz] = stXZ(board), s = project(bx, 0, bz); if (s) { free(s, (board.name.length + board.code.length) * 7 + 24, 18); const el = stnLabel(board); el.classList.add('big'); show(el, s); want.add(board); } }
   const tagged = new Set();
   if (camDist < 90e3 || selected) {
     const list = camDist < 90e3 ? nearList.slice(0, 26).map(e => e[1]) : [];
@@ -824,7 +1100,7 @@ function updateLabels(camDist) {
     for (const st of STN_BY_TRAFFIC) {
       if (st.n < minN || n >= 40) break;
       if (st === board || Math.abs(st.x - tx) > R || Math.abs(st.z - tz) > R) continue;
-      const s = project(st.x, 0, st.z);
+      const [sx, sz] = stXZ(st), s = project(sx, 0, sz);
       if (!s || !free(s, (st.name.length + st.code.length) * 6.6 + 24, 16)) continue;
       show(stnLabel(st), s); want.add(st); n++;
     }
@@ -838,6 +1114,13 @@ function updateLabels(camDist) {
   };
   if (camDist < 60e3) { stations(); towns(); } else { towns(); stations(); }
   for (const [st, el] of stnLabels) if (!want.has(st)) hide(el);
+  const named = new Set(); // neighbourhood names from the close-up map
+  if (detailOn) for (const t of tiles.values()) if (t.group?.visible) for (const nm of t.names) {
+    const s = project(nm.x, 0, nm.z); if (!s || named.size > 24 || !free(s, nm.name.length * 6.8 + 8, 15)) continue;
+    if (!nm.el) { nm.el = document.createElement('div'); nm.el.className = 'place area'; nm.el.textContent = nm.name; tagsEl.appendChild(nm.el); }
+    show(nm.el, s); named.add(nm);
+  }
+  for (const t of tiles.values()) for (const nm of t.names) if (nm.el && !named.has(nm)) hide(nm.el);
 }
 let STN_BY_TRAFFIC = [];
 const short = tr => tr.name.replace(/\b(Express|Exp|Special|Superfast)\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 22);
@@ -1087,6 +1370,7 @@ function frame(T) {
   controls.target.x = clamp(controls.target.x, BOUNDS[0], BOUNDS[2]); controls.target.z = clamp(controls.target.z, BOUNDS[1], BOUNDS[3]);
   if (!tween) controls.update();
   const camDist = camera.position.distanceTo(controls.target);
+  updateTiles(T, camDist);
   camera.near = clamp(camDist * 0.02, 1, 5e4); camera.far = camDist * 12 + 3e5; camera.updateProjectionMatrix();
   scene.fog.near = camDist * 1.5; scene.fog.far = camDist * 5 + 4000;
 
@@ -1095,11 +1379,12 @@ function frame(T) {
   for (const [mat, half, px] of ribbons) mat.u.uHalf.value = Math.max(half, px * mpp / 2);
   if (railMats.ballast) {
     railMats.ballast.material.u.uHalf.value = Math.max(3.5 * Math.min(bW, 6), 1.6 * mpp / 2);
-    for (const m of railMats.steel) m.visible = camDist < 700;
+    railMats.ballast.visible = railMats.link.visible = !detailOn; // the real mapped track takes over close in
+    for (const m of railMats.steel) m.visible = camDist < 700 && !detailOn;
   }
-  if (buildings) buildings.visible = camDist < 500e3;
-  if (platforms) for (const m of platforms) m.visible = camDist < 120e3;
-  if (stnDots) { stnDots.material.opacity = smooth(500e3, 200e3, camDist) * smooth(1500, 4000, camDist); stnDots.visible = stnDots.material.opacity > 0.01; }
+  if (buildings) buildings.visible = camDist < 500e3 && !detailOn;
+  if (platforms) for (const m of platforms) m.visible = camDist < 120e3 && !detailOn;
+  if (stnDots) { stnDots.material.opacity = smooth(500e3, 200e3, camDist) * smooth(1500, 4000, camDist) * !detailOn; stnDots.visible = stnDots.material.opacity > 0.01; }
   drawTrains(camDist);
 
   // shadows follow the view: crisp up close, wide when zoomed out
@@ -1109,7 +1394,7 @@ function frame(T) {
   if (sc.right !== half) { sc.left = sc.bottom = -half; sc.right = sc.top = half; sc.far = half * 4 + 7000; sc.updateProjectionMatrix(); sun.shadow.normalBias = half / 600; }
 
   if (inst) { ring.visible = !following; ring.position.set(inst.x, 1, inst.z); ring.scale.setScalar(clamp(camDist * 0.014, 14, 60e3)); }
-  const near = camDist < 7000;
+  const near = camDist < 7000 && !detailOn;
   crowns.visible = trunks.visible = near;
   if (near && (!planted || Math.hypot(controls.target.x - planted[0], controls.target.z - planted[1]) > 700)) plantTrees(controls.target.x, controls.target.z);
   const blur = clamp((camDist - 300) / 6000, 0, 1) * 1.5 + 0.3;

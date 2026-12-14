@@ -37,6 +37,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 .place.stn small{font-size:9.5px;font-weight:700;color:#8a4a3a;margin-left:3px}
 .place.stn.big{font-size:12.5px;font-weight:700;color:#2b2838}
 .place.stn::before{content:'';display:inline-block;width:6px;height:6px;border-radius:2px;background:#b5523b;margin-right:4px;vertical-align:1px}
+.place.area{font-size:11px;font-weight:600;color:#5d5848;letter-spacing:.02em}
 .place.land{font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:#7d7764;text-shadow:none}
 
 #hud{position:fixed;left:12px;top:calc(12px + var(--safe-t));padding:12px 14px 11px;max-width:min(330px,calc(100vw - 24px))}
@@ -90,7 +91,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
     <button class="chip" id="listBtn" type="button" aria-expanded="false" aria-controls="list">Trains <b id="count">0</b></button>
   </div>
 </nav>
-<div id="credit">© <a href="https://www.naturalearthdata.com">Natural Earth</a> · timetable <a href="https://github.com/Neo2308/indianrailways-gtfs">IR GTFS</a> <span id="feedDate"></span></div>
+<div id="credit">© <a href="https://www.naturalearthdata.com">Natural Earth</a> · <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, <a href="https://openfreemap.org">OpenFreeMap</a> · timetable <a href="https://github.com/Neo2308/indianrailways-gtfs">IR GTFS</a> <span id="feedDate"></span></div>
 
 <style>
 #sheet{position:fixed;left:12px;bottom:calc(84px + var(--safe-b));width:min(390px,calc(100vw - 24px));padding:14px 16px 12px;transform:translateY(12px);opacity:0;pointer-events:none;transition:.2s}
@@ -198,6 +199,6 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-of
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
 </script>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=7"></script>
 </body>
 </html>
