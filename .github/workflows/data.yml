@@ -1,0 +1,26 @@
+name: Refresh timetable and map
+on:
+  workflow_dispatch:
+  push:
+    paths: ["tools/**", ".github/workflows/data.yml"]
+  schedule:
+    - cron: "23 21 * * 0"  # Mondays 02:53 IST
+permissions:
+  contents: write
+concurrency: data
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy scipy shapely
+      - run: python3 tools/build_data.py --fresh
+      - name: Commit
+        run: |
+          git config user.name "tiny-rail bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data/india.json data/trains.json
+          git diff --cached --quiet || (git commit -m "Refresh timetable" && git pull --rebase && git push)
