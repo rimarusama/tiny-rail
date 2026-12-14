@@ -322,7 +322,7 @@ function buildMap(M) {
   layer(india, COL.india, -29);
   for (const k of ['tibet', 'deccan', 'sand', 'mangrove']) layer(M.tints.filter(t => t[0] === k).map(t => t.slice(1).map(dec)), COL[k], -28);
   const urban = M.urban.map(p => p.map(dec));
-  glow(layer(urban, COL.urban, -27).m, '#ffcf8a', 0.35);
+  glow(layer(urban, COL.urban, -27).m, '#ffcf8a', 0.14);
   layer(M.lakes.map(p => p.map(dec)), COL.water, -26);
 
   const rv = [new Ribbon(), new Ribbon(), new Ribbon()];
@@ -402,25 +402,43 @@ function buildTowns(towns, urban) {
   glows.push([mat, '#ffc27a', 0.22]);
 }
 
-let platforms = null;
-function buildStations() {
-  const list = ST.filter(s => s.n > 0);
-  const plat = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: '#d9d2c3' }), list.length);
-  const hall = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.MeshLambertMaterial({ color: '#c9654a' }), list.length);
+let platforms = null, stnDots = null;
+function buildStations() { // platform with a yellow edge, a canopy on pillars, and a cream station building with a red roof
+  const list = ST.filter(s => s.n > 0), cube = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
+  const mk = (color, n) => { const m = new THREE.InstancedMesh(cube, new THREE.MeshLambertMaterial({ color }), n); m.castShadow = m.receiveShadow = true; scene.add(m); return m; };
+  const busy = list.filter(st => st.n > 30).length;
+  const plat = mk('#d9d2c3', list.length), edge = mk('#e3c13a', list.length), roof = mk('#8f969d', busy), pil = mk('#6e737a', busy * 36), hall = mk('#ead9b6', list.length), top = mk('#a5432f', list.length);
   const M4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s = new THREE.Vector3();
+  let r = 0, pi = 0;
   list.forEach((st, k) => {
-    const hd = st.hd ?? 0, L = st.n > 60 ? 620 : st.n > 15 ? 420 : 260, nx = Math.cos(hd), nz = -Math.sin(hd);
+    const hd = st.hd ?? 0, L = st.n > 60 ? 620 : st.n > 15 ? 420 : 260, nx = Math.cos(hd), nz = -Math.sin(hd), ux = Math.sin(hd), uz = Math.cos(hd);
+    const at = (o, a = 0) => v.set(st.x + nx * o + ux * a, 0, st.z + nz * o + uz * a); // o metres off the track, a along it
+    const hh = st.n > 60 ? 14 : 8, hl = Math.min(L * 0.4, 120);
     q.setFromAxisAngle(up, hd);
-    M4.compose(v.set(st.x + nx * 9, 0, st.z + nz * 9), q, s.set(8, 1.1, L)); plat.setMatrixAt(k, M4);
-    M4.compose(v.set(st.x + nx * 24, 0, st.z + nz * 24), q, s.set(16, st.n > 60 ? 14 : 8, Math.min(L * 0.4, 120))); hall.setMatrixAt(k, M4);
+    M4.compose(at(10), q, s.set(8, 1.0, L)); plat.setMatrixAt(k, M4);
+    M4.compose(at(6.3), q, s.set(0.6, 1.02, L)); edge.setMatrixAt(k, M4);
+    M4.compose(at(24), q, s.set(16, hh, hl)); hall.setMatrixAt(k, M4);
+    M4.compose(at(24).setY(hh), q, s.set(18, 0.8, hl + 2)); top.setMatrixAt(k, M4);
+    if (st.n > 30) {
+      const cl = L * 0.5, np = st.n > 60 ? 18 : 12;
+      M4.compose(at(10).setY(5), q, s.set(7.5, 0.35, cl)); roof.setMatrixAt(r++, M4);
+      for (let j = 0; j < np; j++) for (const o of [8, 12]) { M4.compose(at(o, -cl / 2 + cl * (j + 0.5) / np).setY(1), q, s.set(0.3, 4, 0.3)); pil.setMatrixAt(pi++, M4); }
+    }
   });
-  for (const m of [plat, hall]) { m.castShadow = m.receiveShadow = true; scene.add(m); }
-  glows.push([hall.material, '#ffd9a0', 0.5]);
-  platforms = [plat, hall];
+  pil.count = pi;
+  glows.push([hall.material, '#ffd9a0', 0.5], [plat.material, '#fff3cf', 0.25]);
+  platforms = [plat, edge, roof, pil, hall, top];
+
+  // a small square for every station, so you can find them from further out
+  const g = new THREE.BufferGeometry(), pos = new Float32Array(list.length * 3);
+  list.forEach((st, k) => { pos[3 * k] = st.x; pos[3 * k + 1] = 200; pos[3 * k + 2] = st.z; });
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  stnDots = new THREE.Points(g, new THREE.PointsMaterial({ color: '#b5523b', size: 3.5 * pixelRatio, sizeAttenuation: false, transparent: true, depthWrite: false, fog: false }));
+  stnDots.renderOrder = 5; stnDots.frustumCulled = false; scene.add(stnDots);
 }
 
 /* ---------- timetable ---------- */
-// kind: [name, ui colour, body, trim, lead body, lead trim, coaches, lead is a driving car]
+// kind: [name, ui colour, body, trim, lead body, lead trim, coaches, lead: 0 engine, 1 Vande Bharat nose, 2 flat-fronted driving car]
 const KINDS = {
   vb: ['Vande Bharat', '#2a6be0', '#eef0f2', '#1d4fa6', '#eef0f2', '#1d4fa6', 16, 1],
   raj: ['Rajdhani', '#c2272d', '#a8242c', '#e9dcc0', '#c8432c', '#f1efe8', 20, 0],
@@ -434,8 +452,8 @@ const KINDS = {
   sf: ['Superfast', '#b0413a', '#ac3a33', '#d8d4cc', '#c8432c', '#f1efe8', 22, 0],
   exp: ['Mail / Express', '#3b5b95', '#34588f', '#d8d4cc', '#c8432c', '#f1efe8', 22, 0],
   spl: ['Special', '#7a5fb0', '#6b5fa8', '#d8d4cc', '#c8432c', '#f1efe8', 18, 0],
-  memu: ['Passenger & MEMU', '#8a6d4e', '#e3d2a8', '#8b2f2a', '#e3d2a8', '#8b2f2a', 12, 1],
-  sub: ['Suburban', '#6c7a86', '#d9c78f', '#7a2d33', '#d9c78f', '#7a2d33', 12, 1],
+  memu: ['Passenger & MEMU', '#8a6d4e', '#e3d2a8', '#8b2f2a', '#e3d2a8', '#8b2f2a', 12, 2],
+  sub: ['Suburban', '#6c7a86', '#d9c78f', '#7a2d33', '#d9c78f', '#7a2d33', 12, 2],
 };
 const KORDER = Object.keys(KINDS);
 const PREMIUM = new Set(['vb', 'raj', 'sht', 'drn', 'tej', 'hms', 'gr', 'ab']);
@@ -447,7 +465,7 @@ function loadTimetable(T) {
   const f = T.pts, P = new Float32Array(f.length); let x = 0, n = 0;
   for (let i = 0; i < f.length; i += 2) { x += f[i]; n += f[i + 1]; P[i] = x * U; P[i + 1] = -n * U; }
   PTS = P;
-  ST = T.st.map(([code, name, p, n]) => ({ code, name, p, n, x: P[2 * p], z: P[2 * p + 1], hd: null }));
+  ST = T.st.map(([code, name, p, n], i) => ({ i, code, name: ST_NAMES[code] || name, p, n, x: P[2 * p], z: P[2 * p + 1], hd: null, calls: [] }));
   for (const s of T.seg) {
     const a = s[0], b = s[1], k = s.length - 2, xz = new Float32Array(2 * k), cum = new Float32Array(k);
     let id = 0;
@@ -468,8 +486,10 @@ function loadTimetable(T) {
     for (let i = 0; i < n; i++) { S[i] = row[3 * i]; arr[i] = t + row[3 * i + 1]; dep[i] = arr[i] + row[3 * i + 2]; t = dep[i]; }
     return { num, name, kind: KINDS[kind] ? kind : 'exp', mask, d0, d1, S, arr, dep, last: arr[n - 1], legs: null, cum: null, from: ST[S[0]], to: ST[S[n - 1]] };
   });
+  TR.forEach((tr, t) => tr.S.forEach((st, i) => ST[st].calls.push(t, i))); // which trains stop where
   FEED = T.feedStart || '';
 }
+const ST_NAMES = { MAS: 'Chennai Central', CSMT: 'Mumbai CSMT', KOAA: 'Kolkata', SBC: 'KSR Bengaluru', SMVB: 'SMVT Bengaluru', JAT: 'Jammu Tawi', DDN: 'Dehradun' }; // feed names people won't search for
 
 function prep(tr) { // routes a train's legs the first time it runs
   if (tr.cum) return;
@@ -595,6 +615,65 @@ const fleet = [0, 1, 2].map(lead => {
   const parts = partGeos(lead).map((g, k) => { const m = new THREE.InstancedMesh(g, k < 2 ? paintMat : fixedMat, CAP[lead]); m.count = 0; m.castShadow = true; m.frustumCulled = false; scene.add(m); return m; });
   return { parts, n: 0 };
 });
+// detailed models for close views: rounded LHB coaches, a WAP-7 style engine, Vande Bharat and EMU driving cars
+const extrude = (pts, len) => new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(([x, y]) => V2(x, y))), { depth: len, bevelEnabled: false }).translate(0, 0, -len / 2);
+const sideways = (prof, w) => new THREE.ExtrudeGeometry(new THREE.Shape(prof.map(([z, y]) => V2(z, y))), { depth: w, bevelEnabled: false }).rotateY(-Math.PI / 2).translate(w / 2, 0, 0); // profile in (z, y), w wide
+const rbox = (w, h, l, rx, x, y, z) => new THREE.BoxGeometry(w, h, l).rotateX(rx).translate(x, y, z);
+const SIDE = [[-1.5, 1.15], [1.5, 1.15], [1.6, 1.45], [1.6, 3.62], [-1.6, 3.62], [-1.6, 1.45]];
+const ROOF = Array.from({ length: 11 }, (_, k) => [1.6 * Math.cos(Math.PI * k / 10), 3.62 + 0.6 * Math.sin(Math.PI * k / 10)]);
+function bogie(z, axles, F) {
+  const r = axles === 3 ? 0.55 : 0.46, sp = axles === 3 ? 1.75 : 2.5;
+  F.push(paint(box(2.5, 0.42, sp * (axles - 1) + 1.5, 0, r - 0.12, z), '#2b2d31'));
+  for (let i = 0; i < axles; i++) for (const x of [-0.74, 0.74]) F.push(paint(new THREE.CylinderGeometry(r, r, 0.14, 10).rotateZ(Math.PI / 2).translate(x, r, z + (i - (axles - 1) / 2) * sp), '#1d1f22'));
+}
+function carParts(front) { // a coach; front 'emu' adds a driving cab, 'vb' a Vande Bharat nose
+  const vb = front === 'vb', len = vb ? 19.6 : 22.6, zc = vb ? -1.5 : 0, B = [paint(extrude(SIDE, len).translate(0, 0, zc), '#fff')];
+  const T = [paint(box(3.24, vb ? 0.4 : 0.22, len - 1.4, 0, vb ? 1.5 : 2.0, zc), '#fff'), paint(box(3.24, 0.1, len - 1.4, 0, 3.36, zc), '#fff')];
+  const F = [paint(extrude(ROOF, len - 0.2).translate(0, 0, zc), vb ? '#dfe3e6' : '#a9adb2'), paint(box(2.6, 0.55, 17, 0, 0.62, 0), '#34373c'),
+    paint(box(1.5, 0.32, 2.4, 0, 4.1, -7.8), '#c9ccd0'), paint(box(2.1, 2.3, 0.3, 0, 1.35, -11.42), '#1b1c1e')];
+  const G = [];
+  if (vb) {
+    B.push(paint(new THREE.SphereGeometry(1, 18, 12, 0, Math.PI).scale(1.6, 1.25, 3.6).translate(0, 2.4, 8.3), '#fff'));
+    F.push(paint(new THREE.SphereGeometry(1, 16, 6, 0, Math.PI, 0, Math.PI / 2).scale(1.6, 0.6, 1.4).translate(0, 3.62, 8.1), '#dfe3e6'), paint(box(3.12, 0.5, 18, 0, 0.62, -1.5), '#9aa0a6'));
+    G.push(paint(new THREE.SphereGeometry(1.015, 18, 6, Math.PI / 2 - 0.75, 1.5, 0.4, 0.55).scale(1.6, 1.25, 3.6).translate(0, 2.4, 8.3), '#fff'));
+    for (const x of [-0.75, 0.75]) G.push(paint(box(0.4, 0.14, 0.05, x, 1.65, 10.75), '#fff'));
+  } else {
+    F.push(paint(box(1.5, 0.32, 2.4, 0, 4.1, 7.8), '#c9ccd0'));
+    if (front === 'emu') { G.push(paint(box(2.5, 0.95, 0.04, 0, 2.35, 11.31), '#fff')); for (const x of [-1, 1]) G.push(paint(box(0.3, 0.2, 0.04, x, 1.6, 11.31), '#fff')); }
+    else F.push(paint(box(2.1, 2.3, 0.3, 0, 1.35, 11.42), '#1b1c1e'));
+  }
+  for (const z of [vb ? 6.4 : 10.1, -10.1]) for (const x of [-1.615, 1.615]) { F.push(paint(box(0.03, 2.05, 0.9, x, 1.35, z), '#5c626a')); G.push(paint(box(0.05, 0.5, 0.45, x, 2.6, z), '#fff')); }
+  const n = vb ? 7 : 9, z0 = vb ? -8.6 : -7.6;
+  for (let i = 0; i < n; i++) for (const x of [-1.612, 1.612]) G.push(paint(box(0.04, 0.82, vb ? 1.6 : 1.35, x, 2.37, z0 + i * (vb ? 1.95 : 1.9)), '#fff'));
+  bogie(7.6, 2, F); bogie(-7.6, 2, F);
+  return [B, T, F, G].map(a => mergeGeometries(a));
+}
+function locoParts() { // WAP-7 style electric: cab, side louvres, two pantographs, three-axle bogies
+  const B = [paint(extrude([[-1.55, 1.25], [1.55, 1.25], [1.55, 3.95], [-1.55, 3.95]], 17.4).translate(0, 0, -0.6), '#fff'),
+    paint(sideways([[8.1, 1.25], [9.9, 1.25], [9.9, 2.55], [9.25, 3.6], [8.1, 3.95]], 3.1), '#fff')];
+  const T = [paint(box(3.14, 0.35, 17.2, 0, 2.0, -0.6), '#fff'), paint(box(2.9, 0.35, 0.05, 0, 2.0, 9.92), '#fff')];
+  const F = [paint(box(2.8, 0.22, 15.5, 0, 3.95, -0.8), '#8e959c'), paint(sideways([[9.9, 0.15], [10.6, 0.15], [9.9, 1.25]], 2.8), '#3d4045'),
+    paint(box(2.4, 0.6, 4.5, 0, 0.55, -1), '#2b2d31'), paint(box(2.2, 2.2, 0.15, 0, 1.4, -9.35), '#3a3d42')];
+  for (const z of [-6.5, -3.2, 0.1]) for (const x of [-1.565, 1.565]) F.push(paint(box(0.03, 0.9, 2.6, x, 2.55, z), '#5b6067'));
+  for (const z of [-6.8, 4.2]) F.push(paint(box(1.1, 0.18, 1.3, 0, 4.17, z), '#3b3f45'), paint(rbox(0.08, 0.08, 1.4, -0.55, 0, 4.62, z + 0.15), '#3b3f45'),
+    paint(rbox(0.08, 0.08, 1.2, 0.75, 0, 5.12, z - 0.05), '#3b3f45'), paint(box(1.7, 0.06, 0.3, 0, 5.4, z - 0.4), '#2b2d31'));
+  bogie(5, 3, F); bogie(-6, 3, F);
+  const G = [];
+  for (const x of [-0.62, 0.62]) G.push(paint(rbox(1.15, 0.95, 0.04, -0.554, x, 3.09, 9.6), '#fff'));
+  for (const x of [-0.9, 0.9]) G.push(paint(box(0.3, 0.22, 0.04, x, 1.55, 9.93), '#fff'));
+  for (const x of [-1.565, 1.565]) G.push(paint(box(0.04, 0.7, 0.9, x, 2.75, 7.4), '#fff'));
+  return [B, T, F, G].map(a => mergeGeometries(a));
+}
+const glassMat = new THREE.MeshLambertMaterial({ vertexColors: true, color: '#2b3946' });
+glows.push([glassMat, '#ffd48a', 0.9]); // lit windows and headlights after dark
+const FINE_LEN = { 0: 22.6, 1: 20.4, 2: 23.2, 3: 22.6 };
+const fineFleet = [carParts(), locoParts(), carParts('vb'), carParts('emu')].map((geos, lead) => {
+  const cap = lead ? 120 : 2400;
+  const parts = geos.map((g, k) => { const m = new THREE.InstancedMesh(g, k < 2 ? paintMat : k === 2 ? fixedMat : glassMat, cap); m.count = 0; m.castShadow = m.receiveShadow = true; m.frustumCulled = false; scene.add(m); return m; });
+  return { parts, n: 0, cap };
+});
+for (const [k, f] of fleet.entries()) f.cap = CAP[k];
+
 const dots = (() => {
   const N = 12000, g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
@@ -608,13 +687,12 @@ const kindCol = Object.fromEntries(KORDER.map(k => [k, KINDS[k].slice(1, 6).map(
 const boost = d => clamp(d / 1200, 1, 25); // how much bigger than life trains are drawn at this zoom
 const M4 = new THREE.Matrix4(), QT = new THREE.Quaternion(), V = new THREE.Vector3(), SC = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 function place(f, s, len, inst, body, trim, bW, bL) {
-  if (f.n >= CAP[fleet.indexOf(f)]) return;
+  if (f.n >= f.cap) return;
   at(inst.tr, s + len * 0.35, tA); at(inst.tr, s - len * 0.35, tB);
   const dx = tA[0] - tB[0], dz = tA[1] - tB[1], yaw = Math.hypot(dx, dz) > 0.01 ? Math.atan2(dx, dz) : inst.yaw;
   QT.setFromAxisAngle(UP, yaw); M4.compose(V.set((tA[0] + tB[0]) / 2, 0.3, (tA[1] + tB[1]) / 2), QT, SC.set(bW, bW, bL));
-  const [pb, pt, px] = f.parts;
-  pb.setMatrixAt(f.n, M4); pt.setMatrixAt(f.n, M4); px.setMatrixAt(f.n, M4);
-  pb.setColorAt(f.n, body); pt.setColorAt(f.n, trim);
+  for (const p of f.parts) p.setMatrixAt(f.n, M4);
+  f.parts[0].setColorAt(f.n, body); f.parts[1].setColorAt(f.n, trim);
   f.n++;
 }
 let nearList = [];
@@ -633,25 +711,26 @@ function drawTrains(camDist) {
   dots.material.opacity = smooth(12e3, 30e3, camDist);
   dots.visible = dots.material.opacity > 0.01;
 
-  for (const f of fleet) f.n = 0;
+  for (const f of fleet.concat(fineFleet)) f.n = 0;
   nearList = [];
   if (camDist < 60e3) {
     const tx = controls.target.x, tz = controls.target.z, R = camDist * 2.4 + 3000;
     for (const inst of running.values()) { const d = Math.hypot(inst.x - tx, inst.z - tz); if (d < R || inst.key === selected) nearList.push([d, inst]); }
     nearList.sort((a, b) => a[0] - b[0]);
     if (nearList.length > 600) nearList.length = 600;
-    const bW = boost(camDist), bL = bW ** 0.6;
+    const bW = boost(camDist), bL = bW ** 0.6, fine = camDist < 5000;  // detailed models only where you can see them
+    const F = fine ? fineFleet : fleet, LN = fine ? FINE_LEN : LEN;
     for (const [, inst] of nearList) {
-      const K = KINDS[inst.tr.kind], [ , body, trim, lb, lt] = kindCol[inst.tr.kind], lead = K[7] ? 2 : 1;
+      const K = KINDS[inst.tr.kind], [ , body, trim, lb, lt] = kindCol[inst.tr.kind], lead = fine ? [1, 2, 3][K[7]] : K[7] ? 2 : 1;
       const coaches = bW < 4 ? K[6] : Math.max(3, Math.round(K[6] * 4 / bW));
-      const leadLen = LEN[lead] * bL, pitch = (LEN[0] + 1) * bL;
+      const leadLen = LN[lead] * bL, pitch = (LN[0] + 1) * bL;
       let s = inst.s - leadLen / 2;
-      place(fleet[lead], s, leadLen, inst, lb, lt, bW, bL);
+      place(F[lead], s, leadLen, inst, lb, lt, bW, bL);
       s -= leadLen / 2 + pitch / 2 + 0.5 * bL;
-      for (let c = 0; c < coaches; c++, s -= pitch) place(fleet[0], s, LEN[0] * bL, inst, body, trim, bW, bL);
+      for (let c = 0; c < coaches; c++, s -= pitch) place(F[0], s, LN[0] * bL, inst, body, trim, bW, bL);
     }
   }
-  for (const f of fleet) for (const p of f.parts) {
+  for (const f of fleet.concat(fineFleet)) for (const p of f.parts) {
     p.count = f.n; p.instanceMatrix.needsUpdate = true;
     if (p.instanceColor) p.instanceColor.needsUpdate = true;
   }
@@ -673,7 +752,17 @@ function updateLabels(camDist) {
     if (boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1])) return false;
     boxes.push(b); return true;
   };
-  // train tags first: they are what you came for
+  // the open station, then train tags: they are what you came for
+  const want = new Set(), stnLabel = st => {
+    let el = stnLabels.get(st);
+    if (!el) {
+      el = document.createElement('button'); el.type = 'button'; el.className = 'place stn' + (st.n >= 250 ? ' big' : '');
+      el.innerHTML = `${esc(st.name)}<small>${esc(st.code)}</small>`; el.onclick = () => openStation(st);
+      tagsEl.appendChild(el); stnLabels.set(st, el);
+    }
+    return el;
+  };
+  if (board) { const s = project(board.x, 0, board.z); if (s) { free(s, (board.name.length + board.code.length) * 7 + 24, 18); const el = stnLabel(board); el.classList.add('big'); show(el, s); want.add(board); } }
   const tagged = new Set();
   if (camDist < 90e3 || selected) {
     const list = camDist < 90e3 ? nearList.slice(0, 26).map(e => e[1]) : [];
@@ -699,38 +788,41 @@ function updateLabels(camDist) {
   }
   for (const inst of running.values()) if (inst.tag && !tagged.has(inst)) hide(inst.tag);
 
-  for (const pl of places) {
-    if (!pl.el) { pl.el = document.createElement('div'); pl.el.className = 'place ' + pl.kind; pl.el.textContent = pl.name; tagsEl.appendChild(pl.el); }
-    const s = camDist < pl.max && camDist > pl.min && project(pl.x, 0, pl.z);
-    if (s && free(s, pl.name.length * 7.5 + 8, 16)) show(pl.el, s); else hide(pl.el);
-  }
-  // station names when close in, busiest first
-  const want = new Set();
-  if (camDist < 40e3) {
-    const tx = controls.target.x, tz = controls.target.z, R = camDist * 2;
+  // stations: all of them close in, only the big ones further out; click one for its departures
+  const minN = camDist < 40e3 ? 0 : camDist < 150e3 ? 100 : camDist < 700e3 ? 250 : Infinity;
+  const stations = () => {
+    const tx = controls.target.x, tz = controls.target.z, R = Math.max(camDist * 2, 20e3);
     let n = 0;
     for (const st of STN_BY_TRAFFIC) {
-      if (n >= 36) break;
-      if (Math.abs(st.x - tx) > R || Math.abs(st.z - tz) > R) continue;
+      if (st.n < minN || n >= 40) break;
+      if (st === board || Math.abs(st.x - tx) > R || Math.abs(st.z - tz) > R) continue;
       const s = project(st.x, 0, st.z);
-      if (!s || !free(s, st.name.length * 6.6 + 18, 15)) continue;
-      let el = stnLabels.get(st);
-      if (!el) { el = document.createElement('div'); el.className = 'place stn'; el.textContent = st.name; tagsEl.appendChild(el); stnLabels.set(st, el); }
-      show(el, s); want.add(st); n++;
+      if (!s || !free(s, (st.name.length + st.code.length) * 6.6 + 24, 16)) continue;
+      show(stnLabel(st), s); want.add(st); n++;
     }
-  }
+  };
+  const towns = () => {
+    for (const pl of places) {
+      if (!pl.el) { pl.el = document.createElement('div'); pl.el.className = 'place ' + pl.kind; pl.el.textContent = pl.name; tagsEl.appendChild(pl.el); }
+      const s = camDist < pl.max && camDist > pl.min && project(pl.x, 0, pl.z);
+      if (s && free(s, pl.name.length * 7.5 + 8, 16)) show(pl.el, s); else hide(pl.el);
+    }
+  };
+  if (camDist < 60e3) { stations(); towns(); } else { towns(); stations(); }
   for (const [st, el] of stnLabels) if (!want.has(st)) hide(el);
 }
 let STN_BY_TRAFFIC = [];
 const short = tr => tr.name.replace(/\b(Express|Exp|Special|Superfast)\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 22);
 
 /* ---------- selection, sheet, list ---------- */
+const RIDE_AZ = Math.PI - 0.5; // behind the train and a little to one side, so you see the windows and livery
 let selected = null, following = false, riding = false, recenter = false, LIVE_OFF = !LIVE;
 const ring = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ff6a2b', transparent: true, opacity: 0.9, depthWrite: false, fog: false }));
 ring.renderOrder = 7; ring.visible = false; scene.add(ring);
 
 function select(key, follow) {
   const inst = running.get(key); if (!inst) return;
+  closeBoard();
   selected = key; showSheet(); fetchLive(inst);
   if (follow) setFollow(true);
   else if (!following) flyTo([inst.x, inst.z], Math.min(camera.position.distanceTo(controls.target), 9000), 0.95, null, 1200);
@@ -769,7 +861,7 @@ function setFollow(on) {
   controls.enablePan = !following;
   controls.touches.ONE = following ? THREE.TOUCH.ROTATE : THREE.TOUCH.PAN;
   controls.mouseButtons.LEFT = following ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
-  if (following) { const inst = running.get(selected); const d = camera.position.distanceTo(controls.target); flyTo([inst.x, inst.z], riding ? 130 : clamp(d, 300, 6000), riding ? 1.31 : null, riding ? inst.yaw + Math.PI : null, 1400); }
+  if (following) { const inst = running.get(selected); const d = camera.position.distanceTo(controls.target); flyTo([inst.x, inst.z], riding ? 110 : clamp(d, 300, 6000), riding ? 1.3 : null, riding ? inst.yaw + RIDE_AZ : null, 1400); }
 }
 $('close').onclick = closeSheet;
 $('follow').onclick = () => setFollow(!following);
@@ -804,13 +896,17 @@ function renderList() {
   const q = $('q').value.trim().toLowerCase();
   let html = '';
   if (q) {
+    const QU = q.toUpperCase();
+    const stns = ST.filter(st => st.n && (st.code.startsWith(QU) || st.name.toLowerCase().includes(q))).sort((a, b) => (b.code === QU) - (a.code === QU) || b.n - a.n).slice(0, 8);
+    if (stns.length) html += '<h3>Stations</h3>' + stns.map(st => `<button type="button" data-s="${st.i}"><i class="sq"></i><b>${esc(st.name)}</b><em>${fmt(st.n)} trains</em><span>${esc(st.code)} · see trains arriving and leaving</span></button>`).join('');
     const hit = tr => tr.num.startsWith(q) || tr.name.toLowerCase().includes(q) || [tr.from, tr.to].some(s => s.code.toLowerCase() === q || s.name.toLowerCase().includes(q));
     const live = [...running.values()].filter(i => hit(i.tr)).sort((a, b) => a.tr.num.localeCompare(b.tr.num));
+    if (live.length && stns.length) html += '<h3>Trains running now</h3>';
     html += live.slice(0, 80).map(row).join('');
     const on = new Set(live.map(i => i.tr));
     const idle = TR.filter(tr => !on.has(tr) && hit(tr)).slice(0, 30);
     if (idle.length) html += `<h3>Not running right now</h3>` + idle.map(tr => { const nr = nextRun(tr); return `<button type="button" class="off" tabindex="-1"><i style="--c:${KINDS[tr.kind][1]}"></i><b>${tr.num} ${esc(tr.name)}</b><em></em><span>${esc(nr ? `Leaves ${tr.from.name} ${nr}` : `Runs ${days(tr.mask)}`)}</span></button>`; }).join('');
-    if (!html) html = `<p>No train matches “${esc(q)}”.</p>`;
+    if (!html) html = `<p>Nothing matches “${esc(q)}”. Try a train number like 12301 or a station code like HWH.</p>`;
   } else {
     const groups = new Map(KORDER.map(k => [k, []]));
     for (const inst of running.values()) groups.get(inst.tr.kind).push(inst);
@@ -825,13 +921,55 @@ function renderList() {
 }
 function toggleList(open) {
   $('list').classList.toggle('open', open); $('listBtn').setAttribute('aria-expanded', open); $('listBtn').classList.toggle('on', open);
-  if (open) { renderList(); $('sheet').classList.remove('open'); if (innerWidth > 640) $('q').focus(); }
+  if (open) { renderList(); $('sheet').classList.remove('open'); closeBoard(); if (innerWidth > 640) $('q').focus(); }
   else if (selected) $('sheet').classList.add('open');
 }
 $('listBtn').onclick = () => toggleList(!$('list').classList.contains('open'));
 $('listClose').onclick = () => toggleList(false);
 $('q').oninput = renderList;
-$('rows').onclick = e => { const b = e.target.closest('button[data-k]'); if (b) { toggleList(false); select(b.dataset.k); } };
+$('rows').onclick = e => {
+  const b = e.target.closest('button[data-k],button[data-s]'); if (!b) return;
+  toggleList(false);
+  if (b.dataset.s) openStation(ST[+b.dataset.s]); else select(b.dataset.k);
+};
+$('q').onkeydown = e => { if (e.key === 'Enter') $('rows').querySelector('button[data-s],button[data-k]')?.click(); };
+
+/* ---------- station board ---------- */
+let board = null;
+function openStation(st) {
+  closeSheet(); board = st; renderBoard(); $('board').classList.add('open');
+  flyTo([st.x, st.z], clamp(camera.position.distanceTo(controls.target), 1500, 5000), 0.95, null, 1500);
+}
+function closeBoard() { board = null; $('board').classList.remove('open'); }
+$('bclose').onclick = closeBoard;
+$('brows').onclick = e => { const b = e.target.closest('button[data-k]'); if (b) select(b.dataset.k); };
+function boardRows(st) { // every call at this station from two minutes ago to four hours ahead
+  const rows = [];
+  for (let k = 0; k < st.calls.length; k += 2) {
+    const tr = TR[st.calls[k]], i = st.calls[k + 1], last = i === tr.S.length - 1;
+    for (let d = -1; d <= Math.min(7, Math.floor(tr.last / 1440)); d++) {
+      const date = ymd(clock.y, clock.mo, clock.day - d), inst = running.get(tr.num + '@' + date), dl = inst ? inst.delay : 0, base = clock.m + d * 1440;
+      const ta = tr.arr[i] + dl - base, td = (last ? tr.arr[i] : tr.dep[i]) + dl - base;
+      if (td < -2 || ta > 240) continue;
+      if (!(tr.mask >> (((clock.dow - d) % 7 + 7) % 7) & 1) || date < tr.d0 || date > tr.d1) continue;
+      rows.push({ tr, i, ta, td, inst, last, when: i === 0 ? td : ta });
+    }
+  }
+  return rows.sort((a, b) => a.when - b.when).slice(0, 60);
+}
+function renderBoard() {
+  const st = board; if (!st) return;
+  $('bname').textContent = st.name;
+  $('bsub').textContent = `${st.code} · ${fmt(st.n)} trains stop here`;
+  const el = $('brows'), y = el.scrollTop;
+  el.innerHTML = boardRows(st).map(r => {
+    const tr = r.tr, [state, col] = r.when > 0.5 ? [`in ${fmt(r.when)} min`, '#2f6fdb'] : r.td >= 0 ? [r.i === 0 ? 'Boarding' : 'At platform', '#18a957'] : ['Left', '#8a8f98'];
+    const sub = (r.i === 0 ? `Starts here · to ${tr.to.name}` : r.last ? `From ${tr.from.name} · ends here` : `${tr.from.name} → ${tr.to.name}`) + (r.inst?.live && r.inst.delay > 0 ? ` · ${fmt(r.inst.delay)} min late` : '');
+    return `<button type="button" ${r.inst ? `data-k="${esc(r.inst.key)}"` : 'class="off" tabindex="-1"'}><strong class="t">${hhmm(clock.m + r.when)}</strong><b>${tr.num} ${esc(tr.name)}</b><em style="--c:${col}">${state}</em><span>${esc(sub)}</span></button>`;
+  }).join('') || '<p>No trains stop here in the next four hours.</p>';
+  el.scrollTop = y;
+}
+console.assert((() => { const d = -1, dow = 6; return (((dow - d) % 7 + 7) % 7) === 0; })(), 'tomorrow after Sunday is Monday');
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3600); }
 
@@ -878,7 +1016,11 @@ renderer.domElement.addEventListener('pointerup', e => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
   let best = null, bd = 30;
   for (const inst of running.values()) { const s = project(inst.x, 0, inst.z); if (s) { const d = Math.hypot(s[0] - e.clientX, s[1] - e.clientY); if (d < bd) { bd = d; best = inst; } } }
-  if (best) select(best.key);
+  if (best) { select(best.key); return; }
+  if (!stnDots?.visible) return;
+  let bs = null; bd = 14; // no train there: maybe a station
+  for (const st of STN_BY_TRAFFIC) { const s = project(st.x, 0, st.z); if (s) { const d = Math.hypot(s[0] - e.clientX, s[1] - e.clientY); if (d < bd) { bd = d; bs = st; } } }
+  if (bs) openStation(bs);
 });
 
 /* ---------- status ---------- */
@@ -891,6 +1033,7 @@ function statusTick() {
   $('wx').innerHTML = `${esc(IST.format(new Date(now())))} IST<small>Timetable · ${fmt(TR.length)} trains</small>`;
   if (selected && $('sheet').classList.contains('open')) { showSheet(); const inst = running.get(selected); if (inst) fetchLive(inst); }
   if ($('list').classList.contains('open') && document.activeElement !== $('q')) renderList();
+  if (board && Math.floor(Date.now() / 1000) % 3 === 0) renderBoard();
 }
 
 /* ---------- frame loop ---------- */
@@ -909,7 +1052,7 @@ function frame(T) {
     controls.target.x += dx; controls.target.z += dz; camera.position.x += dx; camera.position.z += dz;
     if (riding) { // swing round behind the train
       const off = camera.position.clone().sub(controls.target), sph = new THREE.Spherical().setFromVector3(off);
-      sph.theta += angDiff(inst.yaw + Math.PI, sph.theta) * (1 - Math.exp(-dt / 1.2));
+      sph.theta += angDiff(inst.yaw + RIDE_AZ, sph.theta) * (1 - Math.exp(-dt / 1.2));
       camera.position.setFromSpherical(sph).add(controls.target);
     }
   }
@@ -928,6 +1071,7 @@ function frame(T) {
   }
   if (buildings) buildings.visible = camDist < 500e3;
   if (platforms) for (const m of platforms) m.visible = camDist < 120e3;
+  if (stnDots) { stnDots.material.opacity = smooth(500e3, 200e3, camDist) * smooth(1500, 4000, camDist); stnDots.visible = stnDots.material.opacity > 0.01; }
   drawTrains(camDist);
 
   // shadows follow the view: crisp up close, wide when zoomed out
